@@ -23,6 +23,22 @@ def train_one_epoch(model, loader, criterion, optimizer, device, threshold=0.5):
         loss.backward()
         optimizer.step()
 
+        # #### Confirm actual compute devices and memory after the first update.
+        if total_pixels == 0:
+            print(
+                f"Training devices | Model: {next(model.parameters()).device} | "
+                f"Images: {images.device} | Masks: {masks.device} | "
+                f"Logits: {logits.device} | Batch: {images.shape[0]}",
+                flush=True,
+            )
+            if images.is_cuda:
+                print(
+                    f"GPU memory allocated: "
+                    f"{torch.cuda.memory_allocated(images.device) / 1024**3:.2f} GiB | "
+                    f"Reserved: {torch.cuda.memory_reserved(images.device) / 1024**3:.2f} GiB",
+                    flush=True,
+                )
+
         pixel_count = masks.numel()
         total_loss += loss.item() * pixel_count
         total_pixels += pixel_count

@@ -66,6 +66,19 @@ class TrainingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 assign_folds(pd.concat([frame, frame.iloc[:1]]), Path(directory) / 'other.csv')
 
+    # #### Check the batch-size setting and the no-CPU-fallback policy.
+    def test_gpu_required_and_batch_ten(self):
+        from src import GLID_train as training
+        self.assertEqual(training.BATCH, 10)
+        self.assertEqual(training.DEVICE, "cuda")
+        with patch.object(torch.cuda, "is_available", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "no GPU"):
+                training.set_params(2, "cuda")
+        dataset = TensorDataset(torch.zeros(21, 3, 4, 4), torch.zeros(21, 1, 4, 4))
+        train, valid = training.build_loaders(dataset, dataset, training.set_data_param(0, 10))
+        self.assertEqual([len(images) for images, masks in train], [10, 10, 1])
+        self.assertEqual(len(valid), 3)
+
     def test_cross_validation_runner_and_resume(self):
         from src import GLID_train as training
         with tempfile.TemporaryDirectory() as directory:

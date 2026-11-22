@@ -20,7 +20,8 @@ from src.lake_model import LakeSegmenter
 ROOT = p(__file__).resolve().parents[1]
 TRAIN_MANIFEST = ROOT / "manifests/train.pkl"
 VALID_MANIFEST = ROOT / "manifests/valid.pkl"
-RUN_DIR = ROOT / "checkpoints/cv4_baseline"
+# #### Batch-size-10 experiment: preserve earlier checkpoint directories.
+RUN_DIR = ROOT / "checkpoints/cv4_batch10"
 MODE = "cross_validation"  # Or "holdout"; use a distinct RUN_DIR for each experiment.
 N_FOLDS = 4
 EPOCHS = 30  # Total target epochs PER fold, not additional epochs on resume.
@@ -28,8 +29,9 @@ RESUME = False  # True continues each fold from its own latest.pt, when present.
 THRESHOLD = 0.5
 SEED = 45
 ETTA = 1e-4
+# #### Require GPU training; stop rather than silently falling back to CPU.
 DEVICE = "cuda"
-BATCH = 4
+BATCH = 10
 CPU_THREADS = 2
 NUM_WORKERS = 0
 
@@ -54,6 +56,14 @@ def set_params(cpu_threads, device="auto"):
     torch.set_num_threads(cpu_threads)
     selected = torch.device(device)
     print(f"Device: {selected} | CPU threads: {cpu_threads}", flush=True)
+    # #### Report the GPU visible to this process, not just the requested setting.
+    if selected.type == "cuda":
+        properties = torch.cuda.get_device_properties(selected)
+        print(
+            f"GPU: {properties.name} | Total GPU memory: "
+            f"{properties.total_memory / 1024**3:.2f} GiB",
+            flush=True,
+        )
     return selected
 
 
@@ -82,6 +92,12 @@ def pre_set(train_manifest, valid_manifest, device):
         train_dataset, valid_dataset, set_data_param(NUM_WORKERS, BATCH)
     )
     print(f"Training samples: {len(train_dataset)} | Validation samples: {len(valid_dataset)}", flush=True)
+    # #### Confirm the batch size and expected number of updates per epoch.
+    print(
+        f"Batch size: {BATCH} | Training batches: {len(loaders[0])} | "
+        f"Validation batches: {len(loaders[1])}",
+        flush=True,
+    )
     return {"device": device, "train_loader": loaders[0], "valid_loader": loaders[1]}
 
 

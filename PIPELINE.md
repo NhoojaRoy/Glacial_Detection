@@ -2,6 +2,10 @@
 
 ![Method connections and training pipeline](pipeline.png)
 
+#### Batch-size-10 GPU experiment
+
+The current defaults are `BATCH = 10`, `DEVICE = "cuda"`, and output directory `checkpoints/cv4_batch10`. Training fails immediately if CUDA is inaccessible; it does not silently fall back to the CPU. Model forward/backward and loss calculations run on the GPU; file loading, Python coordination, logging, and scalar reporting still use the CPU. The model, image, mask, and logit devices are printed after the first training update in every epoch, alongside allocated/reserved GPU memory. `nvidia-smi` may report different memory totals because it also includes CUDA runtime allocations. Batch 10 is an experiment, not a verified fit on the cluster GPU; reduce it if an out-of-memory error occurs. No automatic retry changes the batch size.
+
 #### Experiment settings
 
 Run `python -m src.GLID_train` from the project root on the cluster. Edit settings in `src/GLID_train.py` first. The default is **four independent runs of 30 epochs each**. No training is launched by importing a module.
