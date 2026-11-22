@@ -21,19 +21,23 @@ ROOT = p(__file__).resolve().parents[1]
 TRAIN_MANIFEST = ROOT / "manifests/train.pkl"
 VALID_MANIFEST = ROOT / "manifests/valid.pkl"
 # #### Batch-size-10 experiment: preserve earlier checkpoint directories.
+
+
 RUN_DIR = ROOT / "checkpoints/cv4_batch10"
 MODE = "cross_validation"  # Or "holdout"; use a distinct RUN_DIR for each experiment.
+
 N_FOLDS = 4
 EPOCHS = 30  # Total target epochs PER fold, not additional epochs on resume.
 RESUME = False  # True continues each fold from its own latest.pt, when present.
 THRESHOLD = 0.5
 SEED = 45
 ETTA = 1e-4
+
 # #### Require GPU training; stop rather than silently falling back to CPU.
 DEVICE = "cuda"
 BATCH = 10
 CPU_THREADS = 2
-NUM_WORKERS = 0
+NUM_WORKERS = 2
 
 
 def set_seed(seed=42):
