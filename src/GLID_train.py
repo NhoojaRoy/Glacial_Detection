@@ -28,7 +28,7 @@ MODE = "cross_validation"  # Or "holdout"; use a distinct RUN_DIR for each exper
 
 N_FOLDS = 4
 EPOCHS = 30  # Total target epochs PER fold, not additional epochs on resume.
-RESUME = False  # True continues each fold from its own latest.pt, when present.
+RESUME = True  # True continues each fold from its own latest.pt, when present.
 THRESHOLD = 0.5
 SEED = 45
 ETTA = 1e-4
