@@ -1,37 +1,32 @@
+# #### Imports and experiment settings.
+import hashlib
+import json
+from pathlib import Path as p
+import random
+from time import perf_counter
+
+import numpy as np
+import pandas as pd
 import torch
 from torch.utils.data import DataLoader
-import pandas as pd
-from scripts.GLID_data_builder import GLIDDataset, buildDirectory
-from src.lake_model import LakeSegmenter
-import random
-import numpy as np
-from pathlib import Path as p
+
+from scripts.GLID_data_builder import GLIDDataset
+from src.checkpoint import restore_checkpoint, save_checkpoint
 from src.engine import train_one_epoch, validate_one_epoch
-from src.checkpoint import save_checkpoint, restore_checkpoint
+from src.folds import assign_folds
+from src.history import METRICS, plot_history, record_epoch, summarize_folds
+from src.lake_model import LakeSegmenter
 
-ti_dir = p('/hpc/group/mcadoolab/nr203/Nhooja_Projects/satellite-imagery/data_GLID__/data/images')
-tm_dir = p('/hpc/group/mcadoolab/nr203/Nhooja_Projects/satellite-imagery/data_GLID__/data/labels')
-
-vi_dir = p('/hpc/group/mcadoolab/nr203/Nhooja_Projects/satellite-imagery/data_GLID__/validation/images')
-vm_dir = p('/hpc/group/mcadoolab/nr203/Nhooja_Projects/satellite-imagery/data_GLID__/validation/labels')
-
-
-MANIFEST_DIR = p('/hpc/group/mcadoolab/nr203/Nhooja_Projects/satellite-imagery/manifests')
-TRAIN_MANIFEST = MANIFEST_DIR / "train.pkl"
-VALID_MANIFEST = MANIFEST_DIR / "valid.pkl"
-
-CHECKPOINT_DIR = (
-    p(__file__).resolve().parents[1]
-    / "checkpoints"
-    / "baseline_2epochs"
-)
-
-
-RESUME_FROM = CHECKPOINT_DIR / "latest.pt"
-
-EPOCHS = 1
+ROOT = p(__file__).resolve().parents[1]
+TRAIN_MANIFEST = ROOT / "manifests/train.pkl"
+VALID_MANIFEST = ROOT / "manifests/valid.pkl"
+RUN_DIR = ROOT / "checkpoints/cv4_baseline"
+MODE = "cross_validation"  # Or "holdout"; use a distinct RUN_DIR for each experiment.
+N_FOLDS = 4
+EPOCHS = 30  # Total target epochs PER fold, not additional epochs on resume.
+RESUME = False  # True continues each fold from its own latest.pt, when present.
+THRESHOLD = 0.5
 SEED = 45
-
 ETTA = 1e-4
 DEVICE = "cuda"
 BATCH = 4
@@ -43,9 +38,9 @@ def set_seed(seed=42):
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    if torch.cuda.is_available(): 
+    if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
-    ## Note to self: torch.cuda.manual_seed_all(seed) initializes the same seed across all avalilable GPUs
+
 
 def set_params(cpu_threads, device="auto"):
     if type(cpu_threads) is not int or cpu_threads < 1:
@@ -56,165 +51,135 @@ def set_params(cpu_threads, device="auto"):
         device = "cuda" if torch.cuda.is_available() else "cpu"
     if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA requested, but no GPU is accessible")
-
     torch.set_num_threads(cpu_threads)
-    selected_device = torch.device(device)
-    print('\n')
-    print('Device Diagnostics')
-    print('-'*50)
-    print("CPU threads set to:", cpu_threads)
-    print("Selected PyTorch device:", selected_device)
-    print('-'*50)
-    return selected_device
+    selected = torch.device(device)
+    print(f"Device: {selected} | CPU threads: {cpu_threads}", flush=True)
+    return selected
+
 
 def set_data_param(num_workers, batch_size):
+    if type(num_workers) is not int or num_workers < 0:
+        raise ValueError("num_workers must be a nonnegative integer")
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
     return {"num_workers": num_workers, "batch_size": batch_size}
 
+
 def build_loaders(train_dataset, valid_dataset, loader_params):
-    train_loader = DataLoader( train_dataset,
-                                shuffle= True,
-                                **loader_params)
-
-    valid_loader = DataLoader( valid_dataset,
-                                shuffle= True,
-                                **loader_params)
-    return train_loader, valid_loader
+    return (
+        DataLoader(train_dataset, shuffle=True, **loader_params),
+        DataLoader(valid_dataset, shuffle=False, **loader_params),
+    )
 
 
-def pre_set():
-    device = set_params(CPU_THREADS, DEVICE)
-    set_seed(SEED)
-    loader_params = set_data_param(NUM_WORKERS, BATCH)
-    
-    train_manifest = pd.read_pickle(TRAIN_MANIFEST)
-    valid_manifest = pd.read_pickle(VALID_MANIFEST)
-
+# #### One independent model and optimizer per fixed training/validation split.
+def pre_set(train_manifest, valid_manifest, device):
     train_dataset = GLIDDataset(train_manifest)
     valid_dataset = GLIDDataset(valid_manifest)
-
-    if len(train_dataset) == 0 or len(valid_dataset) == 0:
+    if not len(train_dataset) or not len(valid_dataset):
         raise ValueError("Training and validation datasets must not be empty")
-
-    train_loader, valid_loader = build_loaders(
-        train_dataset,
-        valid_dataset,
-        loader_params,
+    loaders = build_loaders(
+        train_dataset, valid_dataset, set_data_param(NUM_WORKERS, BATCH)
     )
+    print(f"Training samples: {len(train_dataset)} | Validation samples: {len(valid_dataset)}", flush=True)
+    return {"device": device, "train_loader": loaders[0], "valid_loader": loaders[1]}
 
-    print('Pre-Training Summary:')
-    print('-'*50)
-    print(f"Device:{device}")
-    print(f"Seed:{SEED}")
-    print(f"Training samples:{len(train_dataset)}")
-    print(f"Validation samples:{len(valid_dataset)}")
-    print(f"Batch size:{BATCH}")
-    print(f"Training batches:{len(train_loader)}")
-    print(f"Validation batches:{len(valid_loader)}")
-    print('-'*50)
-    return {"device":device, "train_loader" :train_loader, "valid_loader": valid_loader} #Goes into train_one_epoch (loader)
-    
 
-def build_model(device):
-    model = LakeSegmenter(pretrained=True).to(device)
+def build_model(device, pretrained=True):
+    model = LakeSegmenter(pretrained=pretrained).to(device)
+    print(f"Model parameters: {sum(x.numel() for x in model.parameters()):,}", flush=True)
+    return model
 
-    total_parameters = sum(parameter.numel()
-        for parameter in model.parameters())
-
-    trainable_parameters = sum(parameter.numel()
-        for parameter in model.parameters()
-        if parameter.requires_grad)
-    
-    print('\n')
-    print('Model Information')
-    print('-'*50)
-    print("Model: U-Net with ResNet-18 encoder")
-    print(f"Total parameters: {total_parameters:,}")
-    print(f"Trainable parameters: {trainable_parameters:,}")
-    print(f"Model device: {next(model.parameters()).device}")
-    print('-'*50)
-    return model #goes into the main train_one_epoch(model = build_model('cuda"))
 
 def build_train_tools(model):
-    criterion = torch.nn.BCEWithLogitsLoss()
-    optimizer = torch.optim.Adam(
-        model.parameters(),
-        lr = ETTA
-    )
-    print('\n')
-    print('Optimizer Settings')
-    print('-'*50)
-    print("Loss: Binary cross-entropy with logits")
-    print("Optimizer: Adam")
-    print(f"Learning rate: {ETTA}")
-    print('-'*50)
-    return criterion, optimizer #goes into train_one_epcoh(criterion (logit output, labels), optimizer)
+    return torch.nn.BCEWithLogitsLoss(), torch.optim.Adam(model.parameters(), lr=ETTA)
 
-def run_training(setup, model, criterion, optimizer):
-    start_epoch = 1
-    best_iou = float("-inf")
 
-    if RESUME_FROM is not None:
-        start_epoch, best_iou = restore_checkpoint(
-            RESUME_FROM, model, optimizer
-        )
-
+# #### Epoch coordination, resumable history, and separate best/latest checkpoints.
+def run_training(setup, model, criterion, optimizer, output_dir, resume=False):
+    latest = output_dir / "latest.pt"
+    start_epoch, best_iou = 1, float("-inf")
+    if resume and latest.exists():
+        start_epoch, best_iou = restore_checkpoint(latest, model, optimizer)
+        if EPOCHS < start_epoch - 1:
+            raise ValueError("EPOCHS is below the checkpoint's completed epoch")
+        history_path = output_dir / "history.csv"
+        if history_path.exists():
+            history = pd.read_csv(history_path)
+            history.loc[history["epoch"] < start_epoch].to_csv(history_path, index=False)
     for epoch in range(start_epoch, EPOCHS + 1):
-        print(f"\nEpoch {epoch}/{EPOCHS}", flush=True)
-
+        started = perf_counter()
+        print(f"\n{output_dir.name} | Epoch {epoch}/{EPOCHS}", flush=True)
         train_results = train_one_epoch(
-            model=model,
-            loader=setup["train_loader"],
-            criterion=criterion,
-            optimizer=optimizer,
-            device=setup["device"])
-
-        valid_results = validate_one_epoch(
-            model=model,
-            loader=setup["valid_loader"],
-            criterion=criterion,
-            device=setup["device"])
-
-        for name, results in (
-            ("Training", train_results),
-            ("Validation", valid_results),
-        ):
-            print(
-                f"{name} | "
-                f"Loss: {results['loss']:.4f} | "
-                f"IoU: {results['iou']:.4f} | "
-                f"Dice: {results['dice']:.4f}",
-                flush=True,
-            )
-
-        valid_iou = valid_results["iou"]
-        improved = np.isfinite(valid_iou) and valid_iou > best_iou
-
-        if improved:
-            best_iou = valid_iou
-            save_checkpoint(
-                CHECKPOINT_DIR / "best.pt",
-                model,
-                optimizer,
-                epoch,
-                best_iou,
-            )
-
-        save_checkpoint(
-            CHECKPOINT_DIR / "latest.pt",
-            model,
-            optimizer,
-            epoch,
-            best_iou,
+            model, setup["train_loader"], criterion, optimizer, setup["device"], THRESHOLD
         )
+        valid_results = validate_one_epoch(
+            model, setup["valid_loader"], criterion, setup["device"], THRESHOLD
+        )
+        seconds = perf_counter() - started
+        for name, results in (("Training", train_results), ("Validation", valid_results)):
+            print(name + " | " + " | ".join(
+                f"{key}: {results[key]:.4f}" for key in METRICS
+            ), flush=True)
+        record_epoch(output_dir / "history.csv", epoch, train_results, valid_results, seconds, THRESHOLD)
+        plot_history(output_dir / "history.csv")
+        improved = np.isfinite(valid_results["iou"]) and valid_results["iou"] > best_iou
+        config = json.loads((output_dir / "config.json").read_text())
+        if improved:
+            best_iou = valid_results["iou"]
+            save_checkpoint(output_dir / "best.pt", model, optimizer, epoch, best_iou, config)
+        save_checkpoint(latest, model, optimizer, epoch, best_iou, config)
+        print(f"Epoch compute time: {seconds / 60:.2f} minutes", flush=True)
+
+
+# #### Protect experiment identities and prevent accidental checkpoint overwrites.
+def run_split(train_manifest, valid_manifest, device, output_dir, fold):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    config = {
+        "mode": MODE, "fold": fold, "n_folds": N_FOLDS if MODE == "cross_validation" else None,
+        "seed": SEED, "batch_size": BATCH, "learning_rate": ETTA,
+        "threshold": THRESHOLD, "encoder": "resnet18", "loss": "BCEWithLogitsLoss",
+        "split_digest": hashlib.sha256(
+            (train_manifest[["x_path", "y_path", "error"]].to_csv(index=False)
+             + "\nVALIDATION\n"
+             + valid_manifest[["x_path", "y_path", "error"]].to_csv(index=False)).encode()
+        ).hexdigest(),
+    }
+    config_path = output_dir / "config.json"
+    if config_path.exists() and json.loads(config_path.read_text()) != config:
+        raise ValueError(f"Settings differ from saved run: {output_dir}; choose a new RUN_DIR")
+    if not RESUME and any((output_dir / name).exists() for name in ("latest.pt", "best.pt", "history.csv")):
+        raise FileExistsError(f"Existing results: {output_dir}; set RESUME=True or use a new RUN_DIR")
+    config_path.write_text(json.dumps(config, indent=2) + "\n")
+    set_seed(SEED)
+    setup = pre_set(train_manifest, valid_manifest, device)
+    model = build_model(device, pretrained=not (RESUME and (output_dir / "latest.pt").exists()))
+    criterion, optimizer = build_train_tools(model)
+    run_training(setup, model, criterion, optimizer, output_dir, RESUME)
+
+
+# #### Four independent runs; official validation data is not read in CV mode.
+def main():
+    if MODE not in ("cross_validation", "holdout"):
+        raise ValueError("MODE must be cross_validation or holdout")
+    if type(EPOCHS) is not int or EPOCHS < 1:
+        raise ValueError("EPOCHS must be a positive integer")
+    if not 0 < THRESHOLD < 1:
+        raise ValueError("THRESHOLD must be strictly between 0 and 1")
+    device = set_params(CPU_THREADS, DEVICE)
+    train_manifest = pd.read_pickle(TRAIN_MANIFEST)
+    if MODE == "cross_validation":
+        folds = assign_folds(train_manifest, RUN_DIR / "folds.csv", N_FOLDS, SEED)
+        print("Random tile folds; scene/geographic independence is not established.", flush=True)
+        for fold in range(1, N_FOLDS + 1):
+            run_split(
+                folds.loc[folds["fold"] != fold], folds.loc[folds["fold"] == fold],
+                device, RUN_DIR / f"fold_{fold}", fold,
+            )
+        summarize_folds(RUN_DIR, N_FOLDS)
+    else:
+        run_split(train_manifest, pd.read_pickle(VALID_MANIFEST), device, RUN_DIR, None)
+
 
 if __name__ == "__main__":
-    setup = pre_set()
-    model = build_model(setup["device"])
-    criterion, optimizer = build_train_tools(model)
-    run_training(setup, model, criterion, optimizer)
-
-
-    
-
-    
-    
+    main()

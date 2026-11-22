@@ -2,14 +2,16 @@ from pathlib import Path
 import torch
 
 
-def save_checkpoint(path, model, optimizer, epoch, best_iou):
+# #### Record experiment settings with the saved training state.
+def save_checkpoint(path, model, optimizer, epoch, best_iou, config=None):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     checkpoint = {
         "epoch": epoch,
         "model_state":model.state_dict(),
         "optimizer_state" : optimizer.state_dict(),
-        "best_iou":best_iou
+        "best_iou":best_iou,
+        "config": config
     }
     temporary_path = path.with_name(path.name + ".tmp")
     torch.save(checkpoint, temporary_path)

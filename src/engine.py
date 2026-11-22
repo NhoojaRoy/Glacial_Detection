@@ -2,9 +2,10 @@ import torch
 from src.segmentation_metrics import SegmentationMetrics
 
 
-def train_one_epoch(model, loader, criterion, optimizer, device):
+# #### The same configurable threshold is used for training and validation metrics.
+def train_one_epoch(model, loader, criterion, optimizer, device, threshold=0.5):
     model.train()
-    metrics = SegmentationMetrics()
+    metrics = SegmentationMetrics(threshold=threshold)
     total_loss = 0.0
     total_pixels = 0
 
@@ -35,14 +36,15 @@ def train_one_epoch(model, loader, criterion, optimizer, device):
 
     return results
 
+# #### Validation measures the same metrics without changing model weights.
 @torch.no_grad()
-def validate_one_epoch(model, loader, criterion, device):
+def validate_one_epoch(model, loader, criterion, device, threshold=0.5):
     # Use evaluation behaviour:
     # batch normalization uses its stored running statistics,
     # and dropout, if present, is disabled.
     model.eval()
 
-    metrics = SegmentationMetrics()
+    metrics = SegmentationMetrics(threshold=threshold)
     total_loss = 0.0
     total_pixels = 0
 

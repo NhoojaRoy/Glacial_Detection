@@ -1,3 +1,9 @@
 /data_GLID__/
 /data_backup__/
 /checkpoints/
+
+# #### Local caches and training logs
+__pycache__/
+*.py[cod]
+.venv/
+/logs/
