@@ -1,4 +1,5 @@
 # #### Imports and experiment settings.
+import argparse
 import hashlib
 import json
 from pathlib import Path as p
@@ -15,7 +16,7 @@ from src.checkpoint import restore_checkpoint, save_checkpoint
 from src.engine import train_one_epoch, validate_one_epoch
 from src.folds import assign_folds
 from src.history import METRICS, plot_history, record_epoch, summarize_folds
-from src.lake_model import LakeSegmenter
+from src.lake_model import ENCODERS, LakeSegmenter
 
 ROOT = p(__file__).resolve().parents[1]
 TRAIN_MANIFEST = ROOT / "manifests/train.pkl"
@@ -105,8 +106,8 @@ def pre_set(train_manifest, valid_manifest, device):
     return {"device": device, "train_loader": loaders[0], "valid_loader": loaders[1]}
 
 
-def build_model(device, pretrained=True):
-    model = LakeSegmenter(pretrained=pretrained).to(device)
+def build_model(device, pretrained=True, encoder="resnet18"):
+    model = LakeSegmenter(pretrained=pretrained, encoder=encoder).to(device)
     print(f"Model parameters: {sum(x.numel() for x in model.parameters()):,}", flush=True)
     return model
 
@@ -153,12 +154,12 @@ def run_training(setup, model, criterion, optimizer, output_dir, resume=False):
 
 
 # #### Protect experiment identities and prevent accidental checkpoint overwrites.
-def run_split(train_manifest, valid_manifest, device, output_dir, fold):
+def run_split(train_manifest, valid_manifest, device, output_dir, fold, encoder):
     output_dir.mkdir(parents=True, exist_ok=True)
     config = {
         "mode": MODE, "fold": fold, "n_folds": N_FOLDS if MODE == "cross_validation" else None,
         "seed": SEED, "batch_size": BATCH, "learning_rate": ETTA,
-        "threshold": THRESHOLD, "encoder": "resnet18", "loss": "BCEWithLogitsLoss",
+        "threshold": THRESHOLD, "encoder": encoder, "loss": "BCEWithLogitsLoss",
         "split_digest": hashlib.sha256(
             (train_manifest[["x_path", "y_path", "error"]].to_csv(index=False)
              + "\nVALIDATION\n"
@@ -173,13 +174,17 @@ def run_split(train_manifest, valid_manifest, device, output_dir, fold):
     config_path.write_text(json.dumps(config, indent=2) + "\n")
     set_seed(SEED)
     setup = pre_set(train_manifest, valid_manifest, device)
-    model = build_model(device, pretrained=not (RESUME and (output_dir / "latest.pt").exists()))
+    model = build_model(
+        device, pretrained=not (RESUME and (output_dir / "latest.pt").exists()), encoder=encoder
+    )
     criterion, optimizer = build_train_tools(model)
     run_training(setup, model, criterion, optimizer, output_dir, RESUME)
 
 
 # #### Four independent runs; official validation data is not read in CV mode.
-def main():
+def main(encoder="resnet18", run_dir=None):
+    if run_dir is None:
+        run_dir = RUN_DIR if encoder == "resnet18" else RUN_DIR.with_name(f"{RUN_DIR.name}_{encoder}")
     if MODE not in ("cross_validation", "holdout"):
         raise ValueError("MODE must be cross_validation or holdout")
     if type(EPOCHS) is not int or EPOCHS < 1:
@@ -189,17 +194,21 @@ def main():
     device = set_params(CPU_THREADS, DEVICE)
     train_manifest = pd.read_pickle(TRAIN_MANIFEST)
     if MODE == "cross_validation":
-        folds = assign_folds(train_manifest, RUN_DIR / "folds.csv", N_FOLDS, SEED)
+        folds = assign_folds(train_manifest, run_dir / "folds.csv", N_FOLDS, SEED)
         print("Random tile folds; scene/geographic independence is not established.", flush=True)
         for fold in range(1, N_FOLDS + 1):
             run_split(
                 folds.loc[folds["fold"] != fold], folds.loc[folds["fold"] == fold],
-                device, RUN_DIR / f"fold_{fold}", fold,
+                device, run_dir / f"fold_{fold}", fold, encoder,
             )
-        summarize_folds(RUN_DIR, N_FOLDS)
+        summarize_folds(run_dir, N_FOLDS)
     else:
-        run_split(train_manifest, pd.read_pickle(VALID_MANIFEST), device, RUN_DIR, None)
+        run_split(train_manifest, pd.read_pickle(VALID_MANIFEST), device, run_dir, None, encoder)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Train the GLID U-Net")
+    parser.add_argument("--encoder", choices=ENCODERS, default="resnet18")
+    parser.add_argument("--run-dir", type=p)
+    args = parser.parse_args()
+    main(args.encoder, args.run_dir)

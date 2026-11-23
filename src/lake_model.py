@@ -3,13 +3,18 @@ from torch import nn
 import segmentation_models_pytorch as smp
 
 
+ENCODERS = ("resnet18", "resnet34")
+
+
 class LakeSegmenter(nn.Module):
-    def __init__(self, pretrained=True):
+    def __init__(self, pretrained=True, encoder="resnet18"):
         super().__init__()
+        if encoder not in ENCODERS:
+            raise ValueError(f"Unsupported encoder: {encoder}")
         encoder_weights = "imagenet" if pretrained else None
         
         self.network = smp.Unet(
-            encoder_name="resnet18",
+            encoder_name=encoder,
             encoder_weights=encoder_weights,
             in_channels=3,
             classes=1,
