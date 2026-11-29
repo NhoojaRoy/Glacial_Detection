@@ -1,8 +1,6 @@
 import torch
 from src.segmentation_metrics import SegmentationMetrics
 
-
-# #### The same configurable threshold is used for training and validation metrics.
 def train_one_epoch(model, loader, criterion, optimizer, device, threshold=0.5):
     model.train()
     metrics = SegmentationMetrics(threshold=threshold)
@@ -23,7 +21,6 @@ def train_one_epoch(model, loader, criterion, optimizer, device, threshold=0.5):
         loss.backward()
         optimizer.step()
 
-        # #### Confirm actual compute devices and memory after the first update.
         if total_pixels == 0:
             print(
                 f"Training devices | Model: {next(model.parameters()).device} | "

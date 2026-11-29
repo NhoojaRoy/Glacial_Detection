@@ -28,7 +28,7 @@ RUN_DIR = ROOT / "checkpoints/cv4_batch10"
 MODE = "cross_validation"  # Or "holdout"; use a distinct RUN_DIR for each experiment.
 
 N_FOLDS = 4
-EPOCHS = 60
+EPOCHS = 90
 RESUME = True
 THRESHOLD = 0.5
 SEED = 45
@@ -36,7 +36,7 @@ ETTA = 1e-4
 
 # #### Require GPU training; stop rather than silently falling back to CPU.
 DEVICE = "cuda"
-BATCH = 10
+BATCH = 4
 CPU_THREADS = 2
 NUM_WORKERS = 2
 
@@ -86,8 +86,6 @@ def build_loaders(train_dataset, valid_dataset, loader_params):
         DataLoader(valid_dataset, shuffle=False, **loader_params),
     )
 
-
-# #### One independent model and optimizer per fixed training/validation split.
 def pre_set(train_manifest, valid_manifest, device):
     train_dataset = GLIDDataset(train_manifest)
     valid_dataset = GLIDDataset(valid_manifest)
@@ -97,7 +95,6 @@ def pre_set(train_manifest, valid_manifest, device):
         train_dataset, valid_dataset, set_data_param(NUM_WORKERS, BATCH)
     )
     print(f"Training samples: {len(train_dataset)} | Validation samples: {len(valid_dataset)}", flush=True)
-    # #### Confirm the batch size and expected number of updates per epoch.
     print(
         f"Batch size: {BATCH} | Training batches: {len(loaders[0])} | "
         f"Validation batches: {len(loaders[1])}",
