@@ -4,6 +4,8 @@ import hashlib
 import json
 from pathlib import Path as p
 import random
+import shutil
+from tempfile import TemporaryDirectory
 from time import perf_counter
 
 import numpy as np
@@ -178,8 +180,45 @@ def run_split(train_manifest, valid_manifest, device, output_dir, fold, encoder)
     run_training(setup, model, criterion, optimizer, output_dir, RESUME)
 
 
+def copy_resume_run(source_dir, run_dir, encoder):
+    if not RESUME or MODE != "cross_validation":
+        raise ValueError("--resume-from requires cross-validation with RESUME=True")
+    source_dir = source_dir.resolve()
+    run_dir = run_dir.resolve()
+    if run_dir == source_dir or source_dir in run_dir.parents or run_dir.exists():
+        raise FileExistsError("--resume-from requires a new destination outside the source run")
+    required = [source_dir / "folds.csv"]
+    for fold in range(1, N_FOLDS + 1):
+        fold_dir = source_dir / f"fold_{fold}"
+        required.extend(fold_dir / name for name in ("config.json", "latest.pt", "best.pt", "history.csv"))
+    for path in required:
+        if not path.is_file():
+            raise FileNotFoundError(f"Cannot resume all folds: missing {path}")
+
+    run_dir.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".resume-", dir=run_dir.parent) as temporary:
+        copied = p(temporary) / "run"
+        copied.mkdir()
+        for path in required:
+            target = copied / path.relative_to(source_dir)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+            if target.name == "config.json":
+                config = json.loads(target.read_text())
+                if config.get("encoder") != encoder:
+                    raise ValueError(f"Checkpoint run uses a different encoder: {path.parent}")
+                previous_batch = config["batch_size"]
+                config["batch_size"] = BATCH
+                target.write_text(json.dumps(config, indent=2) + "\n")
+                print(f"{target.parent.name}: continuing from batch {previous_batch} with batch {BATCH}")
+        copied.rename(run_dir)
+    print(f"Copied checkpoints from {source_dir} to {run_dir}", flush=True)
+
+
 # #### Four independent runs; official validation data is not read in CV mode.
-def main(encoder="resnet18", run_dir=None):
+def main(encoder="resnet18", run_dir=None, resume_from=None):
+    if resume_from is not None and run_dir is None:
+        raise ValueError("--resume-from requires a new --run-dir")
     if run_dir is None:
         run_dir = RUN_DIR if encoder == "resnet18" else RUN_DIR.with_name(f"{RUN_DIR.name}_{encoder}")
     if MODE not in ("cross_validation", "holdout"):
@@ -190,6 +229,8 @@ def main(encoder="resnet18", run_dir=None):
         raise ValueError("THRESHOLD must be strictly between 0 and 1")
     device = set_params(CPU_THREADS, DEVICE)
     train_manifest = pd.read_pickle(TRAIN_MANIFEST)
+    if resume_from is not None:
+        copy_resume_run(resume_from, run_dir, encoder)
     if MODE == "cross_validation":
         folds = assign_folds(train_manifest, run_dir / "folds.csv", N_FOLDS, SEED)
         print("Random tile folds; scene/geographic independence is not established.", flush=True)
@@ -207,5 +248,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train the GLID U-Net")
     parser.add_argument("--encoder", choices=ENCODERS, default="resnet18")
     parser.add_argument("--run-dir", type=p)
+    parser.add_argument("--resume-from", type=p, help="Copy an existing CV run to a new --run-dir before resuming")
     args = parser.parse_args()
-    main(args.encoder, args.run_dir)
+    main(args.encoder, args.run_dir, args.resume_from)
