@@ -1,4 +1,3 @@
-# #### Epoch history, learning curves, and cross-validation summaries.
 from pathlib import Path
 
 import pandas as pd
