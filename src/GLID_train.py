@@ -24,10 +24,8 @@ ROOT = p(__file__).resolve().parents[1]
 TRAIN_MANIFEST = ROOT / "manifests/train.pkl"
 VALID_MANIFEST = ROOT / "manifests/valid.pkl"
 
-
-# #### Batch-size-10 experiment: preserve earlier checkpoint directories.
 RUN_DIR = ROOT / "checkpoints/cv4_batch10"
-MODE = "cross_validation"  # Or "holdout"; use a distinct RUN_DIR for each experiment.
+MODE = "cross_validation"
 
 N_FOLDS = 4
 EPOCHS = 90
