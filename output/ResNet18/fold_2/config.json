@@ -1,0 +1,12 @@
+{
+  "mode": "cross_validation",
+  "fold": 2,
+  "n_folds": 4,
+  "seed": 45,
+  "batch_size": 4,
+  "learning_rate": 0.0001,
+  "threshold": 0.5,
+  "encoder": "resnet18",
+  "loss": "BCEWithLogitsLoss",
+  "split_digest": "61f15681435968f293f117fa0331d1c3f5502c5b92aaebc2f493605fa34fffb5"
+}
